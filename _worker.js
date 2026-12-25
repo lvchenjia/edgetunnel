@@ -455,8 +455,12 @@ export default {
 									if (!isSubConverterRequest) 完整节点路径 = 完整节点路径 + ';mux=0';
 									return `${协议类型}://${btoa(config_JSON.SS.加密方式 + ':00000000-0000-4000-8000-000000000000')}@${节点地址}:${节点端口}?${'plu' + 'gin='}${'v' + '2'}${encodeURIComponent('ray' + '-plugin' + ';mode=websocket;host=example.com;path=' + (config_JSON.随机路径 ? 随机路径(完整节点路径) : 完整节点路径) + (config_JSON.SS.TLS ? ';tls' : '')) + ECHLINK参数 + TLS分片参数}#${encodeURIComponent(节点备注)}`;
 								} else {
+									const NOTLS端口 = [80, 2052, 2082, 2086, 2095, 8080];
+									if (NOTLS端口.includes(Number(节点端口))) return null;
 									const 传输路径参数值 = 获取传输路径参数值(config_JSON, 完整节点路径, 作为优选订阅生成器);
-									return `${协议类型}://00000000-0000-4000-8000-000000000000@${节点地址}:${节点端口}?security=tls&type=${传输协议 + ECHLINK参数}&${域名字段名}=example.com&fp=${config_JSON.Fingerprint}&sni=example.com&${路径字段名}=${encodeURIComponent(传输路径参数值) + TLS分片参数}&encryption=none&alpn=${encodeURIComponent(config_JSON.ALPN)}#${encodeURIComponent(节点备注)}`;
+									const alpn值 = (typeof config_JSON.ALPN === 'string' && config_JSON.ALPN.trim()) ? config_JSON.ALPN.trim() : (config_JSON.传输协议 === 'ws' ? 'http/1.1' : '');
+									const alpn参数 = alpn值 ? `&alpn=${encodeURIComponent(alpn值)}` : '';
+									return `${协议类型}://00000000-0000-4000-8000-000000000000@${节点地址}:${节点端口}?security=tls&type=${传输协议 + ECHLINK参数}&${域名字段名}=example.com&fp=${config_JSON.Fingerprint}&sni=example.com&${路径字段名}=${encodeURIComponent(传输路径参数值) + TLS分片参数}&encryption=none${alpn参数}#${encodeURIComponent(节点备注)}`;
 								}
 							}).filter(item => item !== null).join('\n');
 						} else { // 订阅转换
@@ -4837,21 +4841,37 @@ function Clash订阅配置文件热补丁(Clash_原始订阅内容, config_JSON 
 	const gRPCUserAgent = (typeof config_JSON?.gRPCUserAgent === 'string' && config_JSON.gRPCUserAgent.trim()) ? config_JSON.gRPCUserAgent.trim() : null;
 	const 需要处理gRPC = config_JSON?.传输协议 === "grpc" && Boolean(gRPCUserAgent);
 	const gRPCUserAgentYAML = gRPCUserAgent ? JSON.stringify(gRPCUserAgent) : null;
-	let clash_yaml = Clash_原始订阅内容.replace(/mode:\s*Rule\b/g, 'mode: rule');
+	let clash_yaml = Clash_原始订阅内容.replace(/\r\n/g, '\n').replace(/mode:\s*Rule\b/g, 'mode: rule');
 
+	const alpnRaw = (typeof config_JSON?.ALPN === 'string' && config_JSON.ALPN.trim()) ? config_JSON.ALPN.trim() : (config_JSON?.传输协议 === 'ws' ? 'http/1.1' : '');
+	const alpnList = alpnRaw ? alpnRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
+	const 需要处理ALPN = config_JSON?.传输协议 === 'ws' && alpnList.length > 0;
 	const baseDnsBlock = `dns:
   enable: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+    - '*.lan'
+    - '*.local'
+    - '*.localhost'
+    - '+.msftconnecttest.com'
+    - '+.msftncsi.com'
+    - 'localhost.ptlogin2.qq.com'
+    - 'time.*.com'
+    - 'ntp.*.com'
   default-nameserver:
     - 223.5.5.5
     - 119.29.29.29
-    - 114.114.114.114
   use-hosts: true
   nameserver:
-    - https://sm2.doh.pub/dns-query
     - https://dns.alidns.com/dns-query
+    - https://doh.pub/dns-query
+  proxy-server-nameserver:
+    - https://dns.alidns.com/dns-query
+    - https://doh.pub/dns-query
   fallback:
-    - 8.8.4.4
-    - 208.67.220.220
+    - https://1.1.1.1/dns-query
+    - https://dns.google/dns-query
   fallback-filter:
     geoip: true
     geoip-code: CN
@@ -4863,6 +4883,21 @@ function Clash订阅配置文件热补丁(Clash_原始订阅内容, config_JSON 
       - '+.google.com'
       - '+.facebook.com'
       - '+.youtube.com'
+`;
+	const mihomoTopBlock = `unified-delay: true
+tcp-concurrent: true
+keep-alive-interval: 15
+sniffer:
+  enable: true
+  parse-pure-ip: true
+  override-destination: false
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+    TLS:
+      ports: [443, 8443]
+    QUIC:
+      ports: [443, 8443]
 `;
 
 	const 添加InlineGrpcUserAgent = (text) => text.replace(/grpc-opts:\s*\{([\s\S]*?)\}/i, (all, inner) => {
@@ -4973,7 +5008,20 @@ function Clash订阅配置文件热补丁(Clash_原始订阅内容, config_JSON 
 		return nodeLines;
 	};
 
-	if (!/^dns:\s*(?:\n|$)/m.test(clash_yaml)) clash_yaml = baseDnsBlock + clash_yaml;
+	if (/^dns:\s*(?:\n|$)/m.test(clash_yaml)) {
+		clash_yaml = clash_yaml.replace(/^dns:\s*\n(?:[ \t]+.*\n|\s*\n)*/m, baseDnsBlock);
+	} else {
+		clash_yaml = baseDnsBlock + clash_yaml;
+	}
+	if (!/^unified-delay\s*:/m.test(clash_yaml) && !/^tcp-concurrent\s*:/m.test(clash_yaml) && !/^sniffer\s*:/m.test(clash_yaml)) {
+		clash_yaml = mihomoTopBlock + clash_yaml;
+	} else {
+		if (!/^unified-delay\s*:/m.test(clash_yaml)) clash_yaml = 'unified-delay: true\n' + clash_yaml;
+		if (!/^tcp-concurrent\s*:/m.test(clash_yaml)) clash_yaml = 'tcp-concurrent: true\n' + clash_yaml;
+		if (!/^keep-alive-interval\s*:/m.test(clash_yaml)) clash_yaml = 'keep-alive-interval: 15\n' + clash_yaml;
+		if (!/^sniffer\s*:/m.test(clash_yaml)) clash_yaml = mihomoTopBlock.slice(mihomoTopBlock.indexOf('sniffer:')) + clash_yaml;
+	}
+	clash_yaml = clash_yaml.replace(/^(\s*-\s*GEOIP,CN,[^,\n#]+)(?!\s*,no-resolve)(\s*)$/gm, '$1,no-resolve$2');
 	if (ECH_SNI && !HOSTS.includes(ECH_SNI)) HOSTS.push(ECH_SNI);
 
 	if (ECH启用 && HOSTS.length > 0) {
@@ -4981,7 +5029,7 @@ function Clash订阅配置文件热补丁(Clash_原始订阅内容, config_JSON 
 		clash_yaml = 插入NameserverPolicy(clash_yaml, hostsEntries);
 	}
 
-	if (!需要处理ECH && !需要处理gRPC) return clash_yaml;
+	if (!需要处理ECH && !需要处理gRPC && !需要处理ALPN) return clash_yaml;
 
 	const lines = clash_yaml.split('\n');
 	const processedLines = [];
@@ -5000,6 +5048,9 @@ function Clash订阅配置文件热补丁(Clash_原始订阅内容, config_JSON 
 				braceCount += (lines[i].match(/\{/g) || []).length - (lines[i].match(/\}/g) || []).length;
 			}
 			if (需要处理gRPC) fullNode = 添加Flow格式gRPCUserAgent(fullNode);
+			if (需要处理ALPN && /(?:^|[,{])\s*network:\s*(?:"ws"|'ws'|ws)(?=\s*(?:[,}\n#]|$))/mi.test(fullNode) && /(?:^|[,{])\s*tls:\s*true(?=\s*(?:[,}\n#]|$))/mi.test(fullNode) && !/(?:^|[,{])\s*alpn\s*:/mi.test(fullNode)) {
+				fullNode = fullNode.replace(/\}(\s*)$/, `, alpn: [${alpnList.join(', ')}]}$1`);
+			}
 			if (需要处理ECH && 获取凭据值(fullNode, true) === uuid.trim()) {
 				fullNode = fullNode.replace(/\}(\s*)$/, `, ech-opts: {enable: true${ECH_SNI ? `, query-server-name: ${ECH_SNI}` : ''}}}$1`);
 			}
@@ -5031,6 +5082,13 @@ function Clash订阅配置文件热补丁(Clash_原始订阅内容, config_JSON 
 			let nodeText = nodeLines.join('\n');
 			if (需要处理gRPC && 匹配到gRPC网络(nodeText)) {
 				nodeLines = 添加Block格式gRPCUserAgent(nodeLines, topLevelIndent);
+				nodeText = nodeLines.join('\n');
+			}
+			if (需要处理ALPN && /^\s+network:\s*(?:"ws"|'ws'|ws)\s*$/m.test(nodeText) && /^\s+tls:\s*true\s*$/m.test(nodeText) && !/^\s+alpn\s*:/m.test(nodeText)) {
+				let insertAt = nodeLines.length - 1;
+				while (insertAt >= 0 && !nodeLines[insertAt].trim()) insertAt--;
+				const indent = ' '.repeat(topLevelIndent);
+				nodeLines.splice(insertAt + 1, 0, `${indent}alpn:`, ...alpnList.map(a => `${indent}  - ${a}`));
 				nodeText = nodeLines.join('\n');
 			}
 			if (需要处理ECH && 获取凭据值(nodeText, false) === uuid.trim()) nodeLines = 添加Block格式ECHOpts(nodeLines, topLevelIndent);
